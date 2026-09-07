@@ -1,3 +1,4 @@
+
 #pragma once
 //==============================================================================
 // BetelStateXml.h
@@ -145,16 +146,49 @@ namespace BetelStateXml
         for (int k = 0; k < 128; ++k)
         {
             const auto& e = p.drumKit.keys[(size_t) k];
-            // Skip default/empty entries to keep payloads compact.
-            const bool isDefault = e.sourceKit.isEmpty() && e.sourceRoleId == 0
-                                && std::abs (e.gain   - 1.0f)   < 1e-6f
-                                && std::abs (e.pitch)            < 1e-6f
-                                && std::abs (e.fxSend)           < 1e-6f
-                                && e.fullLength == true
+
+            // ── SKIP DEFAULT KEYS.  THIS TEST HAD TWO FAULTS. ────────────────
+            //
+            // 1. IT COULD NEVER RETURN TRUE.  It required kickMixEnabled == true,
+            //    but the struct default is FALSE (InstrEditPanel.h:303).  Every
+            //    one of the 128 keys failed on that clause alone, so all 128 were
+            //    written for every slot - drum or not - and the compaction this
+            //    test exists for has never once happened.  Measured on a real
+            //    set: 41 KB of default rows per slot, 16 slots, 574 KB of an
+            //    839 KB file, ~68%.
+            //
+            // 2. IT WAS LOSSY, AND FIXING (1) ALONE WOULD HAVE ARMED THAT.  Six
+            //    fields are WRITTEN below but were not tested here: filterCutoff,
+            //    filterHpNorm, filterLpNorm, attack, length and release.  A key
+            //    with only its attack or its filter edited would have satisfied
+            //    the old predicate and been dropped on save.  That never bit
+            //    because the test never passed - correcting the kickMix clause
+            //    without adding these would have turned dead code into silent
+            //    data loss.
+            //
+            // THE RULE THIS NOW FOLLOWS: every field written below must be
+            // compared here.  If a field is added to the Key element, it belongs
+            // in this predicate on the same commit, or edits to it vanish.
+            //
+            // Values are the struct defaults in InstrEditPanel.h; the loader
+            // resets p.drumKit to a default-constructed DrumKitParams before
+            // overlaying, so an omitted key restores byte-identically.
+            const bool isDefault = e.sourceKit.isEmpty()
+                                && e.sourceRoleId     == 0
                                 && e.roundRobinAmount == 0
-                                && e.kickMixEnabled == true
-                                && std::abs (e.kickMixAmount - 50.0f) < 1e-6f
-                                && e.kickMixVariant == 0;
+                                && e.fullLength       == true
+                                && e.kickMixEnabled   == false      // was `== true`
+                                && e.kickMixVariant   == 0
+                                && std::abs (e.gain          - 1.0f)   < 1e-6f
+                                && std::abs (e.pitch)                   < 1e-6f
+                                && std::abs (e.fxSend)                  < 1e-6f
+                                && std::abs (e.kickMixAmount - 50.0f)  < 1e-6f
+                                && std::abs (e.filterCutoff  - 1.0f)   < 1e-6f
+                                && std::abs (e.filterHpNorm)            < 1e-6f
+                                && std::abs (e.filterLpNorm  - 1.0f)   < 1e-6f
+                                && std::abs (e.attack        - 0.001f) < 1e-9f
+                                && std::abs (e.length        - 100.0f) < 1e-6f
+                                && std::abs (e.release       - 0.05f)  < 1e-9f;
             if (isDefault) continue;
 
             juce::ValueTree key ("Key");

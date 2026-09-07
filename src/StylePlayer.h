@@ -1,3 +1,4 @@
+
 #pragma once
 //==============================================================================
 // StylePlayer.h
@@ -2799,12 +2800,42 @@ namespace Betel
             a channel whose setup never mentions CC 11 is unaffected.  No
             per-slot trims here: those belong to the mix level (the fader), and
             applying them twice would double-trim. */
+        /** STYLE EXPRESSION (CC 11) IS IGNORED, ALWAYS.  Returns unity.
+
+            Not a setting, not a toggle - a decision, taken 2026-09-05 after
+            building the switch and A/B-ing it: everything sounded better with
+            the ride gone, on every style tried.
+
+            WHY IT WAS EVER HONOURED, because the reasoning was not sloppy and
+            will look attractive again: this plugin's whole level model is "the
+            style decides, we adjust after", and a CC 11 ride reads like the
+            composer's dynamic shaping - the same kind of instruction as CC 7.
+
+            WHY THAT WAS WRONG: CC 7 is a BALANCE decision between parts, and
+            balance survives a change of samples.  CC 11 is a continuous ride
+            shaped around ONE SAMPLE's behaviour - where that Yamaha voice thins
+            out, where it needs pushing, where it turns shrill.  Aimed at a
+            different sample it can do the exact opposite of what was intended.
+            So "the style decides" holds for the composer's structural choices
+            and NOT for their per-sample corrections.
+
+            The CC 11 values still arrive and are still RECORDED - setupExpression
+            keeps its restore point - so nothing downstream had to change and
+            flipping the constant below is the whole of re-enabling it.
+
+            NOTE: this is the STYLE path only.  A player's own expression pedal
+            on a solo channel is handled elsewhere and is untouched. */
+        static constexpr bool kHonourStyleExpression = false;
+
         static float styleExpressionToGain (int styleExpression) noexcept
         {
+            if (! kHonourStyleExpression) return 1.0f;
+
             if (styleExpression < 0) return 1.0f;              // not set -> unity
             const float v = (float) juce::jlimit (0, 127, styleExpression) / 127.0f;
             return v * v;
         }
+
 
         /** Style CC 7 -> FADER VALUE (normalised, 1.0 = 127 = unity).
             The composer's number, UNCHANGED — this is what the mixer shows and

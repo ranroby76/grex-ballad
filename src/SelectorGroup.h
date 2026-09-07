@@ -1,8 +1,3 @@
-
-
-
-
-
 #pragma once
 #include "BalladaPalette.h"   // Betel::Pal - the pool-blue accent scheme
 #include <JuceHeader.h>
@@ -70,6 +65,25 @@ public:
         if (n == 0) return;
 
         // NO background fill — back.png provides it
+
+        // ── TOP TRIM: THE FIRST ITEM'S FORE SAT TOO HIGH ─────────────────────
+        //
+        // The selected fill was inset only 1.5 px plus 2.5% from the top of its
+        // segment, so on item 0 it landed within about 2 px of the painted
+        // panel's own top edge and read as touching it - noticeably tighter
+        // than the TEMPO box, TAP and RESET TEMPO beside it.
+        //
+        // Trimmed from BOUNDS rather than from the selected rect, so the
+        // separators and the label text move with it and the segments stay
+        // equal.  Trimming only the TOP leaves the bottom edge exactly where it
+        // was: withTrimmedTop reduces the height by the same amount it moves the
+        // origin, so the last item still ends on the original boundary and only
+        // the north edge changes.
+        //
+        // 3 px matches the horizontal inset already used on the selected rect
+        // below, so the fill now clears its panel by the same margin on the left,
+        // the right and the top.
+        bounds = bounds.withTrimmedTop (kTopTrim);
 
         const float itemH = bounds.getHeight() / (float)n;
         const float fontSize = juce::jmin(itemH * 0.50f, 14.0f);
@@ -140,6 +154,10 @@ private:
     // #C2C2C2, matching every other caption on the left panel — see
     // InstrEditStyle::kPanelLabel for why it is not pure white.
     juce::Colour textColour   = InstrEditStyle::kPanelLabel;
+    /** Design-space px shaved off the TOP of the whole group before the items
+        are measured.  See paint(). */
+    static constexpr float kTopTrim = 3.0f;
+
     juce::Colour selectedBg   = juce::Colour(Betel::Pal::kAccent);
     // BLACK on the amber selection — white on #CC6600 is a poor read, and black
     // is what "engaged" looks like on every other lit control in the plugin.

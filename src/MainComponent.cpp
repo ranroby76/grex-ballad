@@ -1,4 +1,3 @@
-
 #include "MainComponent.h"
 #include "SongWindowContent.h"
 #include "GlobalMacros.h"
@@ -3417,27 +3416,30 @@ void MainComponent::resized()
     btnHold         .setBounds(scaleRect({ 1458, 762,  60,  60 }));
     // ── FOLDER LOCATOR: LED ON TOP, BUTTON UNDERNEATH ────────────────────────
     //
-    // The button used to sit to the LEFT of the LED on one line.  It is under it
-    // now, with ONE LED-HEIGHT of air between them - the gap is written as kLed
-    // rather than as 14 so it stays a "LED size" gap if the LED is ever resized.
+    // Moved to the header's TOP-LEFT corner.  Both are LEFT-aligned on the same
+    // x now - the LED on top, the button directly beneath it with one LED-height
+    // of air between.  The gap is written as kLed rather than as 14 so it stays
+    // a "LED size" gap if the LED is ever resized.
     //
-    // RIGHT EDGES FLUSH, not centred under the LED.  Centring a 158-wide button
-    // under a 14-wide LED would push its right edge out to 1586, well past
-    // everything else in this corner; aligning the right edges keeps the pair
-    // reading as one right-aligned group.
+    // ANCHORED TO THE HEADER, NOT TO ABSOLUTE NUMBERS.  kHdrX/kHdrY mirror the
+    // headerAnimation rect above, so if the banner is ever moved or resized the
+    // pair travels with it instead of drifting off its corner.  If that rect
+    // changes, these two constants change with it - they are the only coupling.
     //
-    // The invisible lblReg / ledRegistration below overlap this vertically.
-    // They are added with addChildComponent, never made visible - Ballada is
-    // free and has no registration - so nothing is drawn there to collide with.
+    // The invisible lblReg / ledRegistration sit at the far right and no longer
+    // overlap anything here.  They are added with addChildComponent and never
+    // made visible - Ballada is free and has no registration.
     {
-        constexpr float kLedX = 1500.0f, kLedY = 65.0f, kLed = 14.0f;
-        constexpr float kBtnW = 158.0f,  kBtnH = 20.0f;
+        constexpr float kHdrX = 554.0f, kHdrY = 34.0f;   // == headerAnimation origin
+        constexpr float kInset = 12.0f;
+        constexpr float kLed  = 14.0f;
+        constexpr float kBtnW = 158.0f, kBtnH = 20.0f;
 
-        ledFolderLocator.setBounds (scaleRectF ({ kLedX, kLedY, kLed, kLed }));
+        const float x = kHdrX + kInset;
+        const float y = kHdrY + kInset;
 
-        btnLocateFolder .setBounds (scaleRectF ({ kLedX + kLed - kBtnW,
-                                                  kLedY + kLed + kLed,
-                                                  kBtnW, kBtnH }));
+        ledFolderLocator.setBounds (scaleRectF ({ x, y, kLed, kLed }));
+        btnLocateFolder .setBounds (scaleRectF ({ x, y + kLed + kLed, kBtnW, kBtnH }));
     }
 
     // ── THE HEADER READOUTS ARE GONE ─────────────────────────────────────────

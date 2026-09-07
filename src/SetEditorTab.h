@@ -1,5 +1,6 @@
 
 
+
 #pragma once
 #include "BalladaPalette.h"   // Betel::Pal - the pool-blue accent scheme
 //==============================================================================
@@ -143,6 +144,7 @@ public:
         infoBtn.setButtonText ("i");
         InstrEditStyle::styleSquareButton (infoBtn, false);
         infoBtn.onClick = [this] { showBakeInfo(); };
+
         addAndMakeVisible (infoBtn);
 
         cancelBtn.setButtonText ("STOP");
@@ -225,6 +227,7 @@ public:
         r.removeFromTop (12);
 
         auto row = r.removeFromTop (32);
+
         bakeBtn   .setBounds (row.removeFromLeft (150).reduced (0, 2));
         row.removeFromLeft (8);
         rebakeBtn .setBounds (row.removeFromLeft (150).reduced (0, 2));
@@ -239,6 +242,7 @@ public:
 
         r.removeFromTop (4);
         bakeHint.setBounds (r.removeFromTop (20));
+
     }
 
 private:
@@ -248,7 +252,3 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SetEditorTab)
 };
-
-
-
-

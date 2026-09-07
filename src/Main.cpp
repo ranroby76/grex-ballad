@@ -269,44 +269,49 @@ void BetelgeuseProcessor::addStylesFolder (const juce::File& folder)
 std::vector<BetelgeuseProcessor::StyleSearchResult>
 BetelgeuseProcessor::searchStyles (const juce::String& keyword) const
 {
+    // ── SEARCHES THE LIBRARY, NOT THE DISK ───────────────────────────────────
+    //
+    // This used to walk stylesFolders with findChildFiles and a filter of
+    // "*.sty;*.prs;*.bcs;*.sst;*.pst;*.pcs;*.fps;*.scp;*.aus" - every Yamaha SFF
+    // extension.  BALLADA'S LIBRARY IS LOOSE .fst FILES, so that filter matched
+    // nothing, the scan returned an empty list, and EVERY search came back empty
+    // for every keyword.  Reported as "I added the keyword pop and it didn't find
+    // anything"; "pop" was never the problem.
+    //
+    // It also returned f.getFullPathName() as the ref, while the grid is fed
+    // from getStylesInGenre, which returns the STYLE ID (the filename stem).
+    // StylesTab::selectStyleByRef does stylePaths.indexOf(ref) against those
+    // stems, so an absolute path could never match one: even with the extensions
+    // fixed, clicking a result would have said "That style is no longer in the
+    // library."  TWO faults, and fixing only the visible one leaves the second.
+    //
+    // Both go away by reading styleLibrary.allEntries() - the same source
+    // getStylesInGenre uses.  One authority for what exists, so a search result
+    // and a grid cell cannot disagree, and the ref is right by construction.
+    // The old de-dupe pass is gone with it: the library is already unique.
     std::vector<StyleSearchResult> results;
-    const juce::String kw = keyword.trim();
 
-    for (const auto& folder : stylesFolders)
+    // ── ALL TOKENS MUST MATCH, IN ANY ORDER ──────────────────────────────────
+    //
+    // A plain containsIgnoreCase on the whole string only finds "pop ballad" if
+    // the name has those two words adjacent and in that order.  Splitting on
+    // whitespace and requiring every token lets "ballad pop" and "80s pop" find
+    // "80s Pop Ballad", which is how anyone actually types a half-remembered
+    // name.  An empty keyword still returns the whole library.
+    juce::StringArray tokens;
+    tokens.addTokens (keyword.trim(), false);
+    tokens.removeEmptyStrings();
+
+    for (const auto& e : styleLibrary.allEntries())
     {
-        if (! folder.isDirectory()) continue;
+        bool matches = true;
+        for (const auto& tok : tokens)
+            if (! e.displayName.containsIgnoreCase (tok)) { matches = false; break; }
 
-        // Recursive scan for every Yamaha SFF style variant we ship parsing
-        // for.  Extensions are categorical hints — all of them are SFF1 /
-        // SFF2 / SFF GE internally and parse through the same StyleLoader.
-        //
-        //   .sty — generic   .prs — Pro          .bcs — Basic
-        //   .sst — Session   .pst — Pianist      .pcs — Piano Combo
-        //   .fps — Free Play .scp — DJ           .aus — Audio
-        const auto files = folder.findChildFiles (
-            juce::File::findFiles | juce::File::ignoreHiddenFiles,
-            true,                          // recursive
-            "*.sty;*.prs;*.bcs;*.sst;*.pst;*.pcs;*.fps;*.scp;*.aus");
-
-        for (const auto& f : files)
-        {
-            const auto name = Betel::displayNameFor (f);
-            if (kw.isEmpty() || name.containsIgnoreCase (kw))
-                results.push_back ({ name, f.getFullPathName() });
-        }
+        if (matches)
+            results.push_back ({ e.displayName, e.styleId });
     }
 
-    // De-dupe by absolute path (same file showing up under multiple
-    // overlapping folders gets folded to one entry).
-    std::sort (results.begin(), results.end(),
-               [] (const StyleSearchResult& a, const StyleSearchResult& b)
-               { return a.absolutePath < b.absolutePath; });
-    results.erase (std::unique (results.begin(), results.end(),
-                                [] (const StyleSearchResult& a, const StyleSearchResult& b)
-                                { return a.absolutePath == b.absolutePath; }),
-                   results.end());
-
-    // Sort the visible list alphabetically by display name.
     std::sort (results.begin(), results.end(),
                [] (const StyleSearchResult& a, const StyleSearchResult& b)
                { return a.displayName.compareIgnoreCase (b.displayName) < 0; });

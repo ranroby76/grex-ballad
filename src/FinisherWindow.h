@@ -1,6 +1,7 @@
 
 
 
+
 #pragma once
 #include "BalladaPalette.h"   // Betel::Pal - the pool-blue accent scheme
 //==============================================================================
@@ -496,11 +497,19 @@ private:
             // Labelled DRY/WET because that is now literally what it does —
             // it blends the chain against the untouched input rather than
             // scaling each stage's depth.  See the note in Finisher::resolve().
-            amountLabel.setText ("AMOUNT (DRY/WET)", juce::dontSendNotification);
-            styleName (amountLabel);
-            addAndMakeVisible (amountLabel);
+            // ── AMOUNT IS RETIRED ────────────────────────────────────────────
+            //
+            // It was a dry/wet across the tone-and-dynamics section, and there is
+            // no longer a tone section to blend against - PUSH into the ceiling
+            // is the loudness control now, and it is an ordinary parameter row.
+            //
+            // The widgets stay DECLARED because setAmountValue() below is still
+            // called by the host on a set load, and finAmount is still written to
+            // every .bset.  They are simply never added to the component, so they
+            // take no space and draw nothing.  (Deleting them here is what broke
+            // the build the last time this window was cut down: amountLabel
+            // shared a declaration line with a control that was still in use.)
 
-            styleSlider (amountSlider);
             amountSlider.setRange (0.0, 100.0, 1.0);
             amountSlider.setValue (50.0, juce::dontSendNotification);
             amountSlider.onValueChange = [this]
@@ -509,11 +518,8 @@ private:
                                      juce::dontSendNotification);
                 if (owner.onAmountChanged) owner.onAmountChanged ((float) amountSlider.getValue());
             };
-            addAndMakeVisible (amountSlider);
 
-            styleValue (amountValue);
             amountValue.setText ("50 %", juce::dontSendNotification);
-            addAndMakeVisible (amountValue);
 
 
             // CHARACTER as a HORIZONTAL row of radio buttons.  SelectorGroup
@@ -528,6 +534,16 @@ private:
                 auto& r = rows[(size_t) i];
                 r.paramId = i;
                 r.stageId = Betel::Finisher::stageForParam (i);
+
+                // ── RETIRED PARAMETERS GET NO ROW ────────────────────────────
+                //
+                // The enum still holds them - it has to, because finParam<i> is
+                // saved by index and renumbering would corrupt every set - but
+                // the DSP pins them neutral, so a control here would be a knob
+                // that moves and does nothing.  paramIsLive() is the single
+                // definition of what is real, and it lives beside the DSP.
+                if (! Betel::Finisher::paramIsLive (i))
+                    continue;
 
                 // Only the FIRST parameter of a stage carries the stage toggle;
                 // the second (EQ air, BASS weight) shares the row above's.
@@ -552,6 +568,11 @@ private:
                 r.name.setText (Betel::Finisher::paramName (i), juce::dontSendNotification);
                 styleName (r.name);
                 addAndMakeVisible (r.name);
+
+                // GLUE is live but has NO SLIDER: fixed 2:1, tick only.  The
+                // caption and the toggle above are the whole control.
+                if (! Betel::Finisher::paramHasSlider (i))
+                    continue;
 
                 float lo, hi, st;
                 Betel::Finisher::paramRange (i, lo, hi, st);
@@ -655,17 +676,16 @@ private:
             const bool master = (page == 0);
 
             onBtn       .setVisible (master);
-            amountLabel .setVisible (master);
-            amountValue .setVisible (master);
-            amountSlider.setVisible (master);
             bypassBtn   .setVisible (master);
             resetBtn    .setVisible (master);
             for (auto& r : rows)
             {
+                if (! Betel::Finisher::paramIsLive (r.paramId)) continue;
                 if (r.ownsToggle) r.toggle.setVisible (master);
                 r.name  .setVisible (master);
                 r.value .setVisible (master);
-                r.slider.setVisible (master);
+                if (Betel::Finisher::paramHasSlider (r.paramId))
+                    r.slider.setVisible (master);
             }
 
             duckPage.setVisible (! master);
@@ -763,11 +783,10 @@ private:
             // ── Master block ─────────────────────────────────────────────────
             {
                 auto row = b.removeFromTop (kRowH);
-                onBtn       .setBounds (row.removeFromLeft (60).reduced (0, 3));
-                row.removeFromLeft (8);
-                amountLabel .setBounds (row.removeFromLeft (kNameW));
-                amountValue .setBounds (row.removeFromRight (kValueW));
-                amountSlider.setBounds (row.reduced (6, 4));
+                onBtn.setBounds (row.removeFromLeft (60).reduced (0, 3));
+                // The rest of this row was AMOUNT and is now empty on purpose -
+                // the ON button keeps its own line rather than being crowded up
+                // against the chain rows.
 
                 b.removeFromTop (6);
                 auto mrow = b.removeFromTop (16);
@@ -782,13 +801,22 @@ private:
             // ── Chain rows ───────────────────────────────────────────────────
             for (auto& r : rows)
             {
+                // A retired parameter must take NO VERTICAL SPACE.  Leaving the
+                // removeFromTop in would reserve a gap for a row that is never
+                // drawn, which reads as a broken panel rather than a tidy one.
+                if (! Betel::Finisher::paramIsLive (r.paramId)) continue;
+
                 auto row = b.removeFromTop (kRowH);
                 auto tog = row.removeFromLeft (26);
                 if (r.ownsToggle) r.toggle.setBounds (tog.reduced (2, 6));
                 row.removeFromLeft (4);
                 r.name .setBounds (row.removeFromLeft (kNameW));
-                r.value.setBounds (row.removeFromRight (kValueW));
-                r.slider.setBounds (row.reduced (6, 5));
+
+                if (Betel::Finisher::paramHasSlider (r.paramId))
+                {
+                    r.value.setBounds (row.removeFromRight (kValueW));
+                    r.slider.setBounds (row.reduced (6, 5));
+                }
                 b.removeFromTop (2);
             }
 
@@ -894,7 +922,3 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FinisherWindow)
 };
-
-
-
-
