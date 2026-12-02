@@ -973,13 +973,37 @@ void BetelgeuseProcessor::applyGlobalState (const juce::ValueTree& gs)
     const juce::String path = gs.getProperty ("currentStylePath", juce::String()).toString();
     if (path.isNotEmpty())
     {
-        juce::File f (path);
+        // A LIBRARY STYLE IS STORED BY ITS ID ("Sweet Pop"), not a file
+        // path - and this block used to reload FILES ONLY.  An id is not a file,
+        // so a set saved by hand never loaded its style here, and the style
+        // browser loaded it AFTER the whole set had been applied.  A new style
+        // clears every slot lock and re-voices every slot, so what SoundsState
+        // had just restored - a slot's edited kit, but also its
+        // chosen instrument - was replaced by the style's own a moment later,
+        // while the editor still showed the set's values.  loadStyleByRef takes
+        // an id or a path, so the style now loads HERE, before SoundsState:
+        // the order applySetPayload is built around.
+        //
+        // No juce::File is built from an id - a relative path is not a legal
+        // File and asserts in a debug build.  An id the library no longer holds
+        // is skipped, exactly like a missing file always was.
+        const bool isFilePath    = juce::File::isAbsolutePath (path);
         const bool alreadyLoaded = hasStyle()
-                                 && f.getFullPathName() == lastLoadedStylePath;
-        if (! alreadyLoaded && f.existsAsFile())
+                                 && (path == lastLoadedStylePath
+                                     || (isFilePath && juce::File (path).getFullPathName() == lastLoadedStylePath));
+        if (! alreadyLoaded)
         {
             juce::String err;
-            loadStyle (f, err);
+            if (isFilePath)
+            {
+                const juce::File f (path);
+                if (f.existsAsFile())
+                    loadStyle (f, err);
+            }
+            else if (styleLibrary.find (path) != nullptr)
+            {
+                loadStyleByRef (path, err);
+            }
         }
     }
 
