@@ -564,7 +564,7 @@ MainComponent::MainComponent(BetelgeuseProcessor& proc)
     {
         // Arm / disarm sync-start in the chord tracker.  When armed, the
         // first chord-zone noteOn that lands in an empty buffer fires
-        // sequencer.start() (see the onSyncStartTriggered hook below).
+        // sequencer.start() (see the hook in the processor's constructor).
         // The flag clears itself on trigger; the timerCallback resyncs
         // the button's visual state to match.
         if (on) processor.getChordTracker().armSyncStart();
@@ -610,21 +610,11 @@ MainComponent::MainComponent(BetelgeuseProcessor& proc)
         processor.getChordTracker().setGateMode (on);
     };
 
-    // Sync-start one-shot — fires on the audio thread from
-    // ChordZoneTracker::noteOn.  sequencer.start() just flips an atomic, so
-    // it's safe to call from there.  The PLAY/STOP button visual catches up
-    // on the next timerCallback tick.
-    processor.getChordTracker().onSyncStartTriggered = [this]
-    {
-        processor.getSequencer().start();
-    };
-
-    // Sync-stop one-shot — fires on the audio thread when the chord zone
-    // empties while sync-stop is armed.  sequencer.stop() is atomic-safe.
-    processor.getChordTracker().onSyncStopTriggered = [this]
-    {
-        processor.getSequencer().stop();
-    };
+    // THE SYNC-START / SYNC-STOP HOOKS ARE NOT SET HERE ANY MORE.  They fire on
+    // the AUDIO thread for as long as the processor lives, and hooks capturing
+    // this editor went on being called after the window closed.  They belong to
+    // the processor's constructor, and that is where they are.  The PLAY/STOP
+    // button catches up on the next timerCallback tick, as it always did.
 
     // Poll the sequencer ~30 Hz so the PLAY button visual catches up when
     // transport stops on its own (e.g. an ending finishes playing), the
@@ -2987,6 +2977,11 @@ MainComponent::~MainComponent()
     // is what it is designed to do with no editor present.
     processor.onCaptureSetTree = nullptr;
     processor.onApplySetTree   = nullptr;
+
+    // These two capture `this` as well.  A preset saved half a second before the
+    // window closed fires onPresetReloaded from a timer after it has gone.
+    processor.onPresetReloaded = nullptr;
+    processor.getFolderManager().onRootFolderChanged = nullptr;
 }
 
 void MainComponent::rescanStyleBrowser()

@@ -594,6 +594,12 @@ namespace Betel
                 {
                     // Direct cut - no fill wrapper.  Either a VAR button (the
                     // point of it) or we are bailing out of a non-main section.
+                    //
+                    // The variation is stored HERE because nothing downstream
+                    // does it: the fill path lands through a jump, which stores
+                    // it, and this path has no jump.  Left stale, FILL played the
+                    // old variation's fill and pressing its VAR did nothing.
+                    currentVariation.store (newVarRaw);
                     enterSection (toMain, kAfterLoop);
                 }
                 return true;

@@ -215,6 +215,22 @@ namespace Betel
             republishLowest();
         }
 
+        /** PANIC: every chord key counts as released, and the chord itself STAYS.
+
+            Not reset(), which also goes back to C major.  All-notes-off is
+            something a host sends whenever its transport stops, and the band
+            changing chord because the DAW stopped would be a new bug.  The
+            release fires the same stop trigger the last note-off would have. */
+        void releaseAllKeys()
+        {
+            const bool anyHeld = numHeld > 0;
+            numHeld = 0;
+            republishLowest();
+
+            if (anyHeld && (syncStopArmed.exchange (false) || gateModeActive.load()))
+                if (onSyncStopTriggered) onSyncStopTriggered();
+        }
+
         void reset() noexcept
         {
             numHeld = 0;

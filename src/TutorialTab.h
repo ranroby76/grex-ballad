@@ -35,6 +35,13 @@
 //  reflows at every window scale instead of clipping.  Layouts are rebuilt only
 //  on a chapter change or a resize -- never in paint().
 //
+//  THE TEXT IS SELECTABLE.  Drag to select, double-click for a word, triple-
+//  click for a paragraph, shift-click to extend; COPY is on Ctrl/Cmd+C and on
+//  the right-click menu.  The menu is not a nicety: a DAW may keep Ctrl+C for
+//  itself (see AssignPopup.h), and then the menu is the only way to copy.  The
+//  selection is stored as character positions, not pixels, so a reflow cannot
+//  move it.
+//
 //  THIS TAB TALKS TO NOTHING.  It has no callbacks and no processor reference
 //  by design: a manual that could change the plugin's state would be a manual
 //  you cannot safely browse while playing.
@@ -106,7 +113,8 @@ public:
 
         viewport.setBounds (bodyArea.reduced (14, 12));
         page.setScale (uiScale());
-        page.layoutTo (viewport.getMaximumVisibleWidth());
+        page.setMinHeight (viewport.getHeight());
+        page.layoutTo (pageWidth());
     }
 
 private:
@@ -123,15 +131,25 @@ private:
     class Page : public juce::Component
     {
     public:
-        Page() { setOpaque (false); }
+        Page()
+        {
+            setOpaque (false);
+            setWantsKeyboardFocus (true);     // for Ctrl/Cmd+C
+        }
 
         void setScale (float s) { scale = s; }
 
         void setLines (const std::vector<Line>* l, int wrapWidth)
         {
             lines = l;
+            anchor = caret = {};
+            dragging = false;
             layoutTo (wrapWidth);
         }
+
+        /** The page is never shorter than this, so a drag that starts in the
+            empty space under a short chapter still belongs to the page. */
+        void setMinHeight (int h) { minHeight = h; }
 
         /** Rebuild every TextLayout for `wrapWidth` and grow to fit.  Called on
             a resize and on a chapter change only -- paint() just draws what is
@@ -193,6 +211,7 @@ private:
                 if (isHead) y += headTopPad;
 
                 e.indent = indent;
+                e.length = ln.text.length();
                 e.layout.createLayout (as, wrapW);
                 e.y = y;
                 e.h = e.layout.getHeight();
@@ -201,7 +220,7 @@ private:
                 entries.push_back (std::move (e));
             }
 
-            setSize (wrapWidth, (int) std::ceil (y) + 4);
+            setSize (wrapWidth, juce::jmax ((int) std::ceil (y) + 4, minHeight));
         }
 
         void paint (juce::Graphics& g) override
@@ -216,8 +235,10 @@ private:
             // just a clip test.
             const auto clip = g.getClipBounds().toFloat();
 
-            for (auto& e : entries)
+            for (int i = 0; i < (int) entries.size(); ++i)
             {
+                const auto& e = entries[(size_t) i];
+
                 if (e.kind == Line::Kind::Space)  continue;
                 if (e.y + e.h < clip.getY())      continue;
                 if (e.y > clip.getBottom())       break;
@@ -230,9 +251,170 @@ private:
                                    bulletR * 2.0f, bulletR * 2.0f);
                 }
 
+                // UNDER the glyphs, so the text keeps its own colour.
+                if (hasSelection())
+                    paintSelection (g, e, i);
+
                 e.layout.draw (g, { e.indent, e.y,
                                     (float) getWidth() - e.indent, e.h });
             }
+        }
+
+        //======================================================================
+        //  Selection.
+        //======================================================================
+        juce::String getSelectedText() const
+        {
+            if (! hasSelection() || lines == nullptr) return {};
+
+           #if JUCE_WINDOWS
+            const juce::String eol ("\r\n");
+           #else
+            const juce::String eol ("\n");
+           #endif
+
+            const auto a = selStart(), b = selEnd();
+            juce::String out;
+
+            for (int i = a.entry; i <= b.entry && i < (int) lines->size(); ++i)
+            {
+                const auto& ln   = (*lines)[(size_t) i];
+                const int   from = (i == a.entry) ? a.index : 0;
+                const int   to   = (i == b.entry) ? b.index : ln.text.length();
+
+                if (i > a.entry) out << eol;
+
+                // The bullet dot is drawn, not typed.  Put a dash back when a
+                // list is copied, but not for words taken out of one bullet.
+                if (ln.kind == Line::Kind::Bullet && from == 0 && a.entry != b.entry && to > 0)
+                    out << "- ";
+
+                out << ln.text.substring (from, to);
+            }
+
+            return out;
+        }
+
+        void copySelection() const
+        {
+            const auto t = getSelectedText();
+            if (t.isNotEmpty()) juce::SystemClipboard::copyTextToClipboard (t);
+        }
+
+        void selectAll()
+        {
+            if (entries.empty()) return;
+            anchor = {};
+            caret  = { (int) entries.size() - 1, entries.back().length };
+            repaint();
+        }
+
+        void clearSelection()
+        {
+            if (! hasSelection()) return;
+            anchor = caret;
+            repaint();
+        }
+
+        juce::MouseCursor getMouseCursor() override
+        {
+            return juce::MouseCursor::IBeamCursor;
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            // A finger drag is the viewport's scroll gesture; leave it alone.
+            dragging = false;
+            if (e.source.isTouch()) return;
+
+            if (e.mods.isPopupMenu()) { showMenu(); return; }
+            if (! e.mods.isLeftButtonDown() || entries.empty()) return;
+
+            dragging = true;
+            const auto p      = positionAt (e.position);
+            const int  clicks = e.getNumberOfClicks();
+
+            if (e.mods.isShiftDown())
+            {
+                granularity = Granularity::character;
+                caret = p;
+            }
+            else
+            {
+                granularity = clicks >= 3 ? Granularity::block
+                            : clicks == 2 ? Granularity::word
+                                          : Granularity::character;
+
+                const auto unit = unitAround (p);
+                anchor = unitStart = unit.first;
+                caret  = unitEnd   = unit.second;
+            }
+
+            repaint();
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (! dragging) return;
+
+            auto p = e.position;
+
+            // Dragging past the top or bottom edge scrolls, and keeps scrolling
+            // while the mouse is held still out there.  The page moves under
+            // the mouse when it does, so the point is re-read afterwards.
+            if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+            {
+                beginDragAutoRepeat (30);
+                const auto inView = vp->getLocalPoint (this, p);
+                vp->autoScroll (juce::roundToInt (inView.x),
+                                juce::roundToInt (inView.y), 12, 14);
+                p = getLocalPoint (vp, inView);
+            }
+
+            const auto unit = unitAround (positionAt (p));
+
+            if (granularity == Granularity::character)
+            {
+                caret = unit.second;
+            }
+            else if (unit.first < unitStart)
+            {
+                anchor = unitEnd;
+                caret  = unit.first;
+            }
+            else
+            {
+                anchor = unitStart;
+                caret  = unit.second < unitEnd ? unitEnd : unit.second;
+            }
+
+            repaint();
+        }
+
+        void mouseUp (const juce::MouseEvent&) override   { dragging = false; }
+
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            const auto cmd = juce::ModifierKeys::commandModifier;
+
+            if (k == juce::KeyPress ('c', cmd, 0)
+                || k == juce::KeyPress (juce::KeyPress::insertKey,
+                                        juce::ModifierKeys::ctrlModifier, 0))
+            {
+                if (! hasSelection()) return false;
+                copySelection();
+                return true;
+            }
+
+            if (k == juce::KeyPress ('a', cmd, 0)) { selectAll(); return true; }
+
+            if (k == juce::KeyPress::escapeKey && hasSelection())
+            {
+                clearSelection();
+                return true;
+            }
+
+            return false;   // everything else is still the host's
         }
 
     private:
@@ -241,11 +423,202 @@ private:
             Line::Kind      kind = Line::Kind::Body;
             juce::TextLayout layout;
             float            y = 0.0f, h = 0.0f, indent = 0.0f;
+            int              length = 0;      // characters in the block
         };
+
+        /** A caret position: which block, and how many characters into it.
+            entries and *lines are 1:1, so `entry` indexes both. */
+        struct Position
+        {
+            int entry = 0, index = 0;
+
+            bool operator<  (const Position& o) const
+            { return entry != o.entry ? entry < o.entry : index < o.index; }
+            bool operator!= (const Position& o) const
+            { return entry != o.entry || index != o.index; }
+        };
+
+        enum class Granularity { character, word, block };
+
+        bool     hasSelection() const { return anchor != caret; }
+        Position selStart()     const { return anchor < caret ? anchor : caret; }
+        Position selEnd()       const { return anchor < caret ? caret : anchor; }
+
+        const juce::String& textOf (int entry) const { return (*lines)[(size_t) entry].text; }
+
+        static bool isSpace (juce::juce_wchar c)
+        {
+            return juce::CharacterFunctions::isWhitespace (c);
+        }
+
+        /** Last character position of a wrapped line, its trailing space not
+            counted (the layout does not draw it). */
+        static int visibleEnd (const juce::TextLayout::Line& line, const juce::String& text)
+        {
+            int end = line.stringRange.getEnd();
+            while (end > line.stringRange.getStart() && isSpace (text[end - 1])) --end;
+            return end;
+        }
+
+        /** X of the left edge of character `index`, relative to the layout.
+            Read off the glyphs the layout already holds, so it is exactly where
+            the character was drawn.  A run whose glyphs are not 1:1 with its
+            characters (a ligature) is divided evenly. */
+        static float xOfIndex (const juce::TextLayout::Line& line,
+                               const juce::String& text, int index)
+        {
+            float x = 0.0f;
+
+            for (auto* run : line.runs)
+            {
+                const auto r = run->stringRange;
+                if (index < r.getStart() || run->glyphs.isEmpty()) continue;
+
+                int chars = r.getLength();      // trailing spaces have no glyph
+                while (chars > 0 && isSpace (text[r.getStart() + chars - 1])) --chars;
+
+                const int  n   = index - r.getStart();
+                const auto ext = run->getRunBoundsX();
+
+                if (n >= chars)
+                    x = ext.getEnd();
+                else if (run->glyphs.size() == chars)
+                    x = run->glyphs.getReference (n).anchor.x;
+                else
+                    x = ext.getStart() + ext.getLength() * (float) n
+                                         / (float) juce::jmax (1, chars);
+            }
+
+            return line.lineOrigin.x + x;
+        }
+
+        static float lineTop (const Entry& e, int li)
+        {
+            if (li <= 0)                        return 0.0f;
+            if (li >= e.layout.getNumLines())   return e.h;
+
+            const auto& l = e.layout.getLine (li);
+            return l.lineOrigin.y - l.ascent;
+        }
+
+        /** Nearest caret position to a point in the page. */
+        Position positionAt (juce::Point<float> p) const
+        {
+            if (entries.empty() || p.y < entries.front().y) return {};
+
+            for (int i = 0; i < (int) entries.size(); ++i)
+            {
+                const auto& e = entries[(size_t) i];
+                if (p.y >= e.y + e.h) continue;
+
+                const int numLines = e.layout.getNumLines();
+                if (e.kind == Line::Kind::Space || numLines == 0) return { i, 0 };
+
+                int li = 0;
+                while (li + 1 < numLines && p.y - e.y >= lineTop (e, li + 1)) ++li;
+
+                const auto& text = textOf (i);
+                const auto& line = e.layout.getLine (li);
+                const int   end  = visibleEnd (line, text);
+                const float x    = p.x - e.indent;
+
+                int   best     = line.stringRange.getStart();
+                float bestDist = std::abs (x - xOfIndex (line, text, best));
+
+                for (int c = best + 1; c <= end; ++c)
+                {
+                    const float d = std::abs (x - xOfIndex (line, text, c));
+                    if (d < bestDist) { bestDist = d; best = c; }
+                }
+
+                return { i, best };
+            }
+
+            return { (int) entries.size() - 1, entries.back().length };
+        }
+
+        /** The word / paragraph / bare position at p, per the click count. */
+        std::pair<Position, Position> unitAround (Position p) const
+        {
+            if (granularity == Granularity::character || entries.empty()) return { p, p };
+
+            const auto& text = textOf (p.entry);
+            const int   len  = text.length();
+
+            if (granularity == Granularity::block)
+                return { { p.entry, 0 }, { p.entry, len } };
+
+            auto isWord = [&text] (int i)
+            {
+                const auto c = text[i];
+                return juce::CharacterFunctions::isLetterOrDigit (c) || c == '\'' || c == '_';
+            };
+
+            int a = p.index, b = p.index;
+            while (a > 0   && isWord (a - 1)) --a;
+            while (b < len && isWord (b))     ++b;
+
+            if (a == b && b < len) ++b;             // a lone space or comma
+
+            return { { p.entry, a }, { p.entry, b } };
+        }
+
+        void paintSelection (juce::Graphics& g, const Entry& e, int i) const
+        {
+            const auto a = selStart(), b = selEnd();
+            if (i < a.entry || i > b.entry) return;
+
+            const int   from = (i == a.entry) ? a.index : 0;
+            const int   to   = (i == b.entry) ? b.index : e.length;
+            const auto& text = textOf (i);
+
+            g.setColour (juce::Colour (Betel::Pal::kAccent).withAlpha (0.35f));
+
+            for (int li = 0; li < e.layout.getNumLines(); ++li)
+            {
+                const auto& line = e.layout.getLine (li);
+                const int   s    = juce::jmax (from, line.stringRange.getStart());
+                const int   t    = juce::jmin (to,   visibleEnd (line, text));
+                if (s >= t) continue;
+
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (
+                                e.indent + xOfIndex (line, text, s), e.y + lineTop (e, li),
+                                e.indent + xOfIndex (line, text, t), e.y + lineTop (e, li + 1)));
+            }
+        }
+
+        void showMenu()
+        {
+            enum { kCopy = 1, kCopyChapter, kSelectAll };
+
+            juce::PopupMenu m;
+            m.addItem (kCopy,        "Copy", hasSelection());
+            m.addItem (kCopyChapter, "Copy whole chapter", ! entries.empty());
+            m.addSeparator();
+            m.addItem (kSelectAll,   "Select all", ! entries.empty());
+
+            juce::Component::SafePointer<Page> safe (this);
+
+            m.showMenuAsync (juce::PopupMenu::Options().withMousePosition()
+                                                       .withDeletionCheck (*this),
+                             [safe] (int result)
+            {
+                if (safe == nullptr || result == 0) return;
+
+                if (result == kSelectAll || result == kCopyChapter) safe->selectAll();
+                if (result == kCopy      || result == kCopyChapter) safe->copySelection();
+            });
+        }
 
         const std::vector<Line>* lines = nullptr;
         std::vector<Entry>       entries;
-        float                    scale = 1.0f;
+        float                    scale     = 1.0f;
+        int                      minHeight = 0;
+
+        Position    anchor, caret;            // the selection, either way round
+        Position    unitStart, unitEnd;       // what the mouse-down selected
+        Granularity granularity = Granularity::character;
+        bool        dragging    = false;
     };
 
     //==========================================================================
@@ -335,7 +708,7 @@ private:
 
         page.setScale (uiScale());
         page.setLines (&kChapters[(size_t) currentChapter].lines,
-                       juce::jmax (1, viewport.getMaximumVisibleWidth()));
+                       juce::jmax (1, pageWidth()));
         viewport.setViewPosition (0, 0);
         repaint();
     }
@@ -343,6 +716,12 @@ private:
     int   getNumChapters() const { return (int) kChapters.size(); }
     float uiScale()        const { return juce::jlimit (0.75f, 1.30f,
                                                         (float) getWidth() / 918.0f); }
+
+    /** The wrap width, ALWAYS with the scrollbar's strip taken off. */
+    int pageWidth() const
+    {
+        return viewport.getWidth() - viewport.getScrollBarThickness();
+    }
 
     juce::Rectangle<int> bodyFrame() const { return bodyArea; }
 
@@ -408,6 +787,11 @@ single idea.
 The buttons above are chapters and you can read them in any order. If you are
 new, read QUICK START next, then KEYBOARD, then SECTIONS -- those three are
 enough to perform with. The rest can wait until you want to change something.
+
+You can copy any of this text. Drag across it with the mouse, then press Ctrl+C
+(Cmd+C on a Mac) or right-click and choose Copy. Double-click takes a word and
+triple-click a whole paragraph. If your DAW keeps Ctrl+C for itself, the
+right-click menu always works.
 )TXT") },
 
     //--------------------------------------------------------------------------

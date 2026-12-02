@@ -136,15 +136,27 @@ public:
         auto tree = juce::ValueTree::readFromStream (is);
         if (! tree.isValid() || ! tree.hasType ("BetelSet")) return;
 
-        // Stored FIRST, because the host usually calls this before the editor
-        // exists - the first window open reads it from here.
-        editorSnapshot = tree;
-        projectStateRestored.store (true);
+        // And APPLIED straight away, window or no window: a project that plays
+        // or bounces without Grex ever being opened has to sound like itself.
+        //
+        // Message thread only.  Hosts call this there as a rule; one that does
+        // not gets it posted, which is the best that can be done for it.
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+        {
+            applyProjectState (tree);
+            return;
+        }
 
-        // And applied straight away when a window IS open, which is what happens
-        // when the user loads a preset while looking at the plugin.
-        if (onApplySetTree) onApplySetTree (tree);
+        auto alive = aliveFlag;
+        juce::MessageManager::callAsync ([this, alive, tree]
+        {
+            if (*alive) applyProjectState (tree);
+        });
     }
+
+    /** Restore a host's project state, with or without an editor.
+        Message thread. */
+    void applyProjectState (const juce::ValueTree& tree);
 
     /** True once a host has handed us project state.
 
@@ -245,10 +257,29 @@ public:
         Audio thread only, like the two route tables. */
     int highestHeldSoloNote = -1;
 
+    //==========================================================================
+    // SUSTAIN PEDAL (CC 64) - note-offs that are owed but not yet sent.
+    //
+    // A key let go while the pedal is down moves from the route table above into
+    // these, and is released when the pedal comes up.  PLAYER'S NOTES ONLY: the
+    // solo and bass zones and the harmony they spawned.  The chord zone already
+    // holds its chord after the keys come up, and the style is not the player's
+    // to pedal.
+    //
+    // Audio thread only, like the routes.
+    //==========================================================================
+    bool    sustainDown = false;
+    uint8_t sustainedSolo   [128] {};   // bit per solo slot owed a note-off
+    bool    sustainedHarmony[128] {};   // the key's harmony is owed one too
+
     void clearNoteRoutes() noexcept
     {
+        sustainDown = false;
+
         for (int i = 0; i < 128; ++i)
         {
+            sustainedSolo[i] = 0;
+            sustainedHarmony[i] = false;
             noteRouteSolo[i] = 0;
             noteRouteChord[i] = false;
             harmonyCount[i] = 0;
@@ -3007,6 +3038,10 @@ private:
 
     // Audio thread: route a controller message to learn-capture or apply.
     void handleControllerMessage (int ccNum, int value);
+
+    /** Is this controller bound to one of the learnable targets, or is a learn
+        armed and waiting for one?  The sustain pedal yields to either. */
+    bool isControllerClaimed (int ccNum) const noexcept;
     void applyCcToTarget (int target, int value);
 
     // Tap-tempo + tempo-mode state (message thread writes, audio thread reads).

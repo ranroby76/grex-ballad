@@ -114,6 +114,7 @@ namespace Betel
                 sr, (juce::uint32) juce::jmax (1, blockSize), 1u };
 
             for (auto& v : voice) v.prepare (spec);
+            maxBlock = (int) spec.maximumBlockSize;
 
             pushParams();
             reset();
@@ -136,13 +137,24 @@ namespace Betel
 
             // One block per channel, because the two instances are deliberately
             // running at different rates — see the Juno note at the top.
+            //
+            // IN SLICES OF THE PREPARED SIZE.  juce::dsp::Chorus keeps internal
+            // buffers of exactly maximumBlockSize and does not check, and a host
+            // may hand over a block larger than the one it announced - which
+            // wrote past the end of them.
             for (int ch = 0; ch < 2; ++ch)
             {
-                juce::dsp::AudioBlock<float> block (
+                juce::dsp::AudioBlock<float> whole (
                     buf.getArrayOfWritePointers() + ch, 1, (size_t) numSamples);
 
-                juce::dsp::ProcessContextReplacing<float> ctx (block);
-                voice[(size_t) ch].process (ctx);
+                for (int pos = 0; pos < numSamples; pos += maxBlock)
+                {
+                    auto block = whole.getSubBlock ((size_t) pos,
+                                     (size_t) juce::jmin (maxBlock, numSamples - pos));
+
+                    juce::dsp::ProcessContextReplacing<float> ctx (block);
+                    voice[(size_t) ch].process (ctx);
+                }
             }
         }
 
@@ -199,6 +211,7 @@ namespace Betel
         }
 
         juce::dsp::Chorus<float> voice[2];
+        int   maxBlock = 1;      // what the two were prepared for; set with them
 
         float lastRate = 0.0f, lastDepth = 0.0f, lastCentre = 0.0f;
         bool  pushed   = false;

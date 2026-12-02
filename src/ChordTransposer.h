@@ -192,6 +192,20 @@ namespace Betel
             5,5,5,5,4,4,1,2,
             3,3
         };
+
+        // THE CHORDS WHOSE 5TH A PLAYER MAY LEAVE OUT, in the arranger manual's
+        // own list.  Each is recognised without it only when the keys held are
+        // EXACTLY the rest of the chord - see ChordRecognizer::recognize.
+        constexpr bool fifthMayBeOmitted (ChordQuality q) noexcept
+        {
+            return q == ChordQuality::Maj7    || q == ChordQuality::Maj7_9
+                || q == ChordQuality::Min7    || q == ChordQuality::Min7_9
+                || q == ChordQuality::Min7_11 || q == ChordQuality::MinMaj7
+                || q == ChordQuality::MinMaj7_9
+                || q == ChordQuality::Dom7    || q == ChordQuality::Dom7_9
+                || q == ChordQuality::Dom7_13 || q == ChordQuality::Dom7b9
+                || q == ChordQuality::Dom7s9;
+        }
     }
 
     //==========================================================================
@@ -226,6 +240,13 @@ namespace Betel
             //   1. Highest specificity (most chord tones present)
             //   2. Root matches the bass (musical convention)
             //   3. Smaller delta between actual pcSet and required (fewer extras)
+            //
+            // A SHELL VOICING - root, 3rd, 7th and no 5th - satisfies no template
+            // and used to fall through to 1+8 or to a 1+5 on the wrong root.  It
+            // is a candidate too, at just under a complete triad, so no chord
+            // that is fully there can lose to one that is not; with its root in
+            // the bass it moves above a triad plus a stray note, and still below
+            // every complete four-note chord.
             int bestScore = -1;
             Chord best { bassPC, ChordQuality::Maj };
 
@@ -236,7 +257,20 @@ namespace Betel
                 for (int q = 0; q < kNumChordQualities; ++q)
                 {
                     const uint16_t req = detail::kChordRequired[q];
-                    if ((rotated & req) != req) continue;        // required not satisfied
+                    if ((rotated & req) != req)                  // required not satisfied
+                    {
+                        if (detail::fifthMayBeOmitted ((ChordQuality) q)
+                            && rotated == (uint16_t) (req & ~(1u << 7)))
+                        {
+                            const int shell = 295 + (root == bassPC ? 60 : 0);
+                            if (shell > bestScore)
+                            {
+                                bestScore = shell;
+                                best = { root, (ChordQuality) q };
+                            }
+                        }
+                        continue;
+                    }
 
                     int score = detail::kChordSpecificity[q] * 100;
                     if (root == bassPC) score += 30;             // bass-equals-root bonus

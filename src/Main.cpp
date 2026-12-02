@@ -21,6 +21,14 @@ BetelgeuseProcessor::BetelgeuseProcessor()
     : juce::AudioProcessor(BusesProperties()
         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
+    // SYNC START / SYNC STOP (and ONPRESS, which shares both hooks).  Fired on
+    // the audio thread by ChordZoneTracker; start() and stop() only flip an
+    // atomic, so that is safe.  Owned HERE because the tracker outlives every
+    // editor: set from the window, they were called into freed memory after it
+    // closed, and did nothing at all in a session that never opened it.
+    chordTracker.onSyncStartTriggered = [this] { sequencer.start(); };
+    chordTracker.onSyncStopTriggered  = [this] { sequencer.stop();  };
+
     // Wire the drum-kit registry into the engine immediately so PCs that
     // arrive before any explicit scan can still resolve once kits are added.
     engine.setDrumKitRegistry (&drumKitRegistry);
@@ -1434,6 +1442,16 @@ void BetelgeuseProcessor::performRemoteRelease (Betel::RemoteId id)
     remoteTouched.store (true, std::memory_order_relaxed);
 }
 
+bool BetelgeuseProcessor::isControllerClaimed (int ccNum) const noexcept
+{
+    if (ccLearnTarget.load() >= 0) return true;      // being learned right now
+
+    for (const auto& n : ccNumber)
+        if (n.load() == ccNum) return true;
+
+    return false;
+}
+
 void BetelgeuseProcessor::handleControllerMessage (int ccNum, int value)
 {
     // Learn mode: the next controller seen is bound to the armed target.
@@ -1628,6 +1646,33 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
             engine.noteOff (harmonyCh, notes[i]);
     };
 
+    // Pay the note-offs one key owes from under the sustain pedal.
+    const auto releaseSustained = [&](int phys)
+    {
+        const uint8_t owed = sustainedSolo[phys];
+        sustainedSolo[phys] = 0;
+
+        for (int slot = 0; slot < 8; ++slot)
+            if (owed & (1u << slot))
+                engine.noteOff (Betel::SamplePlayerEngine::kNumStyleChannels + slot, phys);
+
+        if (sustainedHarmony[phys])
+        {
+            sustainedHarmony[phys] = false;
+            releaseHarmony (phys);
+        }
+    };
+
+    const auto setSustain = [&](bool down)
+    {
+        if (sustainDown == down) return;
+        sustainDown = down;
+
+        if (! down)
+            for (int i = 0; i < 128; ++i)
+                releaseSustained (i);
+    };
+
     const auto spawnHarmony = [&](int phys, int velocity)
     {
         // The previous strike goes first, ALWAYS - even when harmony is now
@@ -1744,6 +1789,28 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
             }
         }
 
+        // ── PANIC, BEFORE THE CONTROLLER BRANCH ──────────────────────────────
+        //
+        // CC 120 and 123 ARE controllers, so the branch below used to take them
+        // and `continue`: the panic button did nothing, and neither did the
+        // all-notes-off the song player sends on stop, pause and seek.
+        if (m.isAllNotesOff() || m.isAllSoundOff())
+        {
+            // EVERY solo channel, not just the routed ones: an all-notes-off is
+            // the panic button, and a channel holding a note whose route was
+            // lost is exactly what it exists to clear.  Harmony is solo slot 7,
+            // so this covers it too.
+            for (int slot = 0; slot < 8; ++slot)
+                engine.allNotesOff (Betel::SamplePlayerEngine::kNumStyleChannels + slot);
+
+            // Forgets the melody, the harmony rows and whatever the sustain
+            // pedal was holding.
+            clearNoteRoutes();
+            chordTracker.releaseAllKeys();
+            stylePlayer.allNotesOff();
+            continue;
+        }
+
         if (m.isController())
         {
             const int cc  = m.getControllerNumber();
@@ -1762,6 +1829,17 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                 continue;
             }
 
+            // ── SUSTAIN PEDAL ────────────────────────────────────────────────
+            //
+            // LAST IN LINE: a pedal the player has assigned (or is assigning
+            // right now) does what they assigned it to.  121 is reset-all-
+            // controllers, which by definition lifts the pedal.
+            if ((cc == 64 || cc == 121) && ! isControllerClaimed (cc))
+            {
+                setSustain (cc == 64 && val >= 64);
+                continue;
+            }
+
             handleControllerMessage (cc, val);
             continue;   // CC consumed by the arranger control layer
         }
@@ -1769,6 +1847,11 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         if (m.isNoteOn())
         {
             const int phys = m.getNoteNumber();
+
+            // A RESTRIKE UNDER THE PEDAL lets the earlier strike go first.  One
+            // note-off releases one voice, so without this every repeat of a
+            // pedalled key would leave a voice nothing could ever release.
+            releaseSustained (phys);
 
             // LATCH THE ROUTE - see noteRouteSolo in Main.h.  The note-off must
             // reach exactly the channels this note-on reached, whatever the
@@ -1869,10 +1952,16 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                     noteRouteChord[phys] = false;
                 }
 
-                for (int slot = 0; slot < 8; ++slot)
-                    if (routed & (1u << slot))
-                        engine.noteOff (Betel::SamplePlayerEngine::kNumStyleChannels + slot,
-                                        phys);
+                // PEDAL DOWN: the note-off is owed, not sent.  The key moves
+                // from the route table to the sustain table and setSustain
+                // pays it when the pedal comes up.
+                if (sustainDown)
+                    sustainedSolo[phys] = (uint8_t) (sustainedSolo[phys] | routed);
+                else
+                    for (int slot = 0; slot < 8; ++slot)
+                        if (routed & (1u << slot))
+                            engine.noteOff (Betel::SamplePlayerEngine::kNumStyleChannels + slot,
+                                            phys);
 
                 noteRouteSolo[phys] = 0;
             }
@@ -1880,28 +1969,13 @@ void BetelgeuseProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
             // UNCONDITIONAL, outside the latch test above. A key can hold
             // harmony even when its solo route was lost, and the only thing
             // that can ever release a harmony voice is the note-off of the key
-            // that spawned it - so this must not sit behind a branch.
-            releaseHarmony (phys);
+            // that spawned it - so this must not sit behind a branch.  (Under
+            // the pedal that note-off is owed, exactly like the key's own.)
+            if (sustainDown) sustainedHarmony[phys] = true;
+            else             releaseHarmony (phys);
 
             if (phys == highestHeldSoloNote)
                 highestHeldSoloNote = -1;
-        }
-        else if (m.isAllNotesOff() || m.isAllSoundOff())
-        {
-            // EVERY solo channel, not just the routed ones: an all-notes-off is
-            // the panic button, and a channel holding a note whose route was
-            // lost is exactly what it exists to clear.
-            for (int slot = 0; slot < 8; ++slot)
-                engine.allNotesOff (Betel::SamplePlayerEngine::kNumStyleChannels + slot);
-
-            // The loop above already covers the harmony channel - it is solo
-            // slot 7 - so this only has to forget the melody, which
-            // clearNoteRoutes below cannot know about.
-            highestHeldSoloNote = -1;
-
-            clearNoteRoutes();
-            chordTracker.reset();
-            stylePlayer.allNotesOff();
         }
         else if (m.isPitchWheel())
         {
@@ -2546,6 +2620,44 @@ private:
     static constexpr int    kSuspendGapMs = 10000;
     juce::uint32            lastWatchdogTickMs = 0;
 };
+
+//==============================================================================
+// PROJECT RECALL, WINDOW OR NO WINDOW.
+//
+// Everything that knows how to apply a set lives on the editor - the slot
+// instruments, their chains, the mixer labels, the macros - so with no window
+// nothing was applied at all: a project that was reopened and played, or
+// bounced offline, came up with no style and default sounds.
+//
+// So with no window the panel is BUILT, unseen, for exactly as long as it takes
+// to apply the state, and thrown away.  Its constructor already does the whole
+// job for a real window (first-open seeding, then the project's set), and its
+// destructor already lets go of everything it registered.  That is one path for
+// both cases; a second, processor-side copy of applySetPayload would be a second
+// order of operations to keep in step with the first, for ever.
+//
+// Not an EDITOR - a bare MainComponent.  No peer, no OpenGL context, and the
+// host's own idea of whether an editor is open is not touched.
+//==============================================================================
+void BetelgeuseProcessor::applyProjectState (const juce::ValueTree& tree)
+{
+    // Stored first: it is what the panel's constructor reads.
+    editorSnapshot = tree;
+    projectStateRestored.store (true);
+
+    if (onApplySetTree)
+    {
+        onApplySetTree (tree);
+        return;
+    }
+
+    { MainComponent unseen (*this); }
+
+    // The destructor stored its own snapshot.  Put the PROJECT'S back: with the
+    // library missing the one above names whatever fallback style was found, and
+    // the next save would have overwritten the user's choice with it.
+    editorSnapshot = tree;
+}
 
 juce::AudioProcessorEditor* BetelgeuseProcessor::createEditor()
 {
